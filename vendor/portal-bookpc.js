@@ -4,6 +4,12 @@ import express from 'express'
 import { BookpcError } from './harmony-bookpc.js'
 
 export const portalBookpcPath = '/internal/integrations/harmony/bookpc-portal'
+const firstRentableComputer = 15
+const firstExcludedComputer = 102
+const lastExcludedComputer = 104
+const portalAdminRole = 5
+
+const excludedComputer = id => id >= firstExcludedComputer && id <= lastExcludedComputer
 
 function loadPortalKey() {
   try {
@@ -29,12 +35,16 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
       return res.status(401).json({ error: 'portal_authentication_required' })
     }
     try {
-      const [[user]] = await accounts.execute(`SELECT 1 FROM users u
+      const [[user]] = await accounts.execute(`SELECT EXISTS (
+          SELECT 1 FROM rights admin_right JOIN srvs portal ON portal.id = admin_right.srv_id
+          WHERE admin_right.usr_id = u.id AND portal.name = 'portal' AND admin_right.role_id = ?
+        ) AS portalAdmin FROM users u
         JOIN rights r ON r.usr_id = u.id JOIN srvs s ON s.id = r.srv_id
         WHERE u.id = ? AND u.status = 1 AND u.lifecycle_state = 'active'
-          AND s.name = 'bookpc' AND r.role_id >= 1 LIMIT 1`, [userId])
+          AND s.name = 'bookpc' AND r.role_id >= 1 LIMIT 1`, [portalAdminRole, userId])
       if (!user) return res.status(403).json({ error: 'bookpc_access_denied' })
       req.bookpcUserId = userId
+      req.bookpcIsAdmin = Number(user.portalAdmin) === 1
       next()
     } catch (error) {
       next(error)
@@ -55,14 +65,15 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
         s.id AS rentalId, s.userid AS renterId, s.kab AS room, s.timestart AS startedAt,
         s.komm AS comment, s.activeCount,
         CASE WHEN s.timestop = 0 AND s.userid = ? THEN s.pass END AS ownPin
-      FROM (SELECT lapid, COUNT(*) AS instances FROM hosts WHERE lapid > 0 GROUP BY lapid) h
+      FROM (SELECT lapid, COUNT(*) AS instances FROM hosts
+        WHERE lapid > 0 AND lapid NOT BETWEEN ? AND ? GROUP BY lapid) h
       LEFT JOIN (
         SELECT id, lapid, userid, kab, timestart, timestop, komm, pass,
           SUM(timestop = 0) OVER (PARTITION BY lapid) AS activeCount,
           ROW_NUMBER() OVER (PARTITION BY lapid ORDER BY (timestop = 0) DESC, timestart DESC, id DESC) AS position
         FROM story
       ) s ON s.lapid = h.lapid AND s.position = 1
-      ORDER BY h.lapid`, [userId])
+      ORDER BY h.lapid`, [userId, firstExcludedComputer, lastExcludedComputer])
     const ids = [...new Set(rows.map(row => row.renterId).filter(Boolean))]
     const [names] = ids.length ? await accounts.query('SELECT id, name FROM users WHERE id IN (?)', [ids]) : [[]]
     const renters = new Map(names.map(person => [person.id, person.name]))
@@ -70,10 +81,11 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
       const state = Number(row.instances) !== 1 || Number(row.activeCount) > 1 ? 'unknown'
         : Number(row.activeCount) === 1 ? 'occupied' : 'free'
       const own = state === 'occupied' && Number(row.renterId) === userId
+      const canForceReturn = req.bookpcIsAdmin && state === 'occupied' && !own
       return {
-        id: row.computerId, state, own,
+        id: row.computerId, state, own, canForceReturn, rentable: row.computerId >= firstRentableComputer,
         rental: row.rentalId && state !== 'unknown' ? {
-          id: own ? row.rentalId : undefined,
+          id: own || canForceReturn ? row.rentalId : undefined,
           room: row.room,
           startedAt: row.startedAt > 0 ? new Date(row.startedAt * 1000).toISOString() : null,
           renter: renters.get(row.renterId) ?? null,
@@ -86,8 +98,11 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
   }))
 
   router.use(express.raw({ type: 'application/json', limit: '8kb', inflate: false }))
-  for (const operation of ['rent', 'return']) {
+  for (const operation of ['rent', 'return', 'force-return']) {
     router.post(`/${operation}`, route(req => {
+      if (operation === 'force-return' && !req.bookpcIsAdmin) {
+        throw new BookpcError('portal_admin_required', 403)
+      }
       const requestId = req.get('X-Portal-Request-Id') ?? ''
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
         throw new BookpcError('invalid_request_id', 400)
@@ -99,13 +114,21 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
       } catch {
         throw new BookpcError('invalid_json', 400)
       }
+      const computerId = input?.computer_id
+      if (Number.isInteger(computerId) && excludedComputer(computerId)) {
+        throw new BookpcError('computer_not_registered', 404)
+      }
+      if (operation === 'rent' && Number.isInteger(computerId) && computerId > 0 && computerId < firstRentableComputer) {
+        throw new BookpcError('computer_not_rentable', 409)
+      }
       if (operation === 'rent' && (!Number.isInteger(input?.room) || input.room < 0 || (input.room > 27 && input.room !== 30))) {
         throw new BookpcError('invalid_room', 400)
       }
-      return rentals.execute(operation, {
+      const identity = {
         actor: 'mainportal', userId: req.bookpcUserId, requestId,
         bodyHash: createHash('sha256').update(req.body).digest('hex'),
-      }, input)
+      }
+      return operation === 'force-return' ? rentals.forceReturn(identity, input) : rentals.execute(operation, identity, input)
     }))
   }
   router.use((_req, res) => res.status(404).json({ error: 'not_found' }))

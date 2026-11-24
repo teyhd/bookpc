@@ -111,23 +111,23 @@ export function createBookpcRentalService(pool, { now = Date.now } = {}) {
     }
   }
 
-  async function finishRental(connection, userId, input, legacy = false) {
+  async function finishRental(connection, userId, input, { legacy = false, forced = false } = {}) {
     await lockComputer(connection, input.computer_id)
     const active = await currentActive(connection, input.computer_id)
     if (!active) throw new BookpcError('no_active_rental')
-    if (Number(active.userid) !== userId) throw new BookpcError('rental_not_owned', 403)
+    if (!forced && Number(active.userid) !== userId) throw new BookpcError('rental_not_owned', 403)
     if (!legacy && Number(active.id) !== input.rental_id) throw new BookpcError('active_rental_changed')
     const time = seconds()
     if (time < Number(active.timestart)) throw new BookpcError('rental_starts_in_future')
     const [result] = await connection.execute(
-      'UPDATE story SET timestop = ?, komm = ? WHERE id = ? AND lapid = ? AND userid = ? AND timestop = 0',
-      [time, input.comment, active.id, input.computer_id, userId],
+      'UPDATE story SET timestop = ?, komm = COALESCE(?, komm) WHERE id = ? AND lapid = ? AND userid = ? AND timestop = 0',
+      [time, forced ? null : input.comment, active.id, input.computer_id, active.userid],
     )
     if (result.affectedRows !== 1) throw new BookpcError('active_rental_changed')
     return rentalResponse({ ...active, timestop: time })
   }
 
-  async function execute(operation, identity, input) {
+  async function execute(operation, identity, input, forced = false) {
     const values = validateRentalInput(input, operation)
     const { actor, requestId, userId, bodyHash } = identity
     return transaction(async (connection) => {
@@ -147,8 +147,8 @@ export function createBookpcRentalService(pool, { now = Date.now } = {}) {
 
       const rental = operation === 'rent'
         ? await rent(connection, userId, values)
-        : await finishRental(connection, userId, values)
-      const receipt = { request_id: requestId, operation, ...rental }
+        : await finishRental(connection, userId, values, { forced })
+      const receipt = { request_id: requestId, operation, ...rental, ...(forced && { forced: true }) }
       await connection.execute(
         'UPDATE bookpc_harmony_operations SET receipt = ? WHERE actor = ? AND request_id = ?',
         [JSON.stringify(receipt), actor, requestId],
@@ -158,7 +158,10 @@ export function createBookpcRentalService(pool, { now = Date.now } = {}) {
   }
 
   return {
-    execute,
+    execute: (operation, identity, input) => execute(operation, identity, input),
+    forceReturn(identity, input) {
+      return execute('return', { ...identity, actor: 'mainportal-admin' }, input, true)
+    },
     legacyRent(userId, computerId, room, authorizedAtDevice = false) {
       if (!positiveInteger(userId)) throw new BookpcError('authentication_required', 401)
       const values = validateRentalInput({ computer_id: computerId, room }, 'rent')
@@ -167,7 +170,7 @@ export function createBookpcRentalService(pool, { now = Date.now } = {}) {
     legacyReturn(userId, computerId, comment, rentalId) {
       if (!positiveInteger(userId)) throw new BookpcError('authentication_required', 401)
       const values = validateRentalInput({ computer_id: computerId, rental_id: rentalId ?? 1, comment }, 'return')
-      return transaction((connection) => finishRental(connection, userId, values, rentalId == null))
+      return transaction((connection) => finishRental(connection, userId, values, { legacy: rentalId == null }))
     },
     async operation(identity, requestId) {
       const [[entry]] = await pool.execute(
