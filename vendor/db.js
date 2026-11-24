@@ -1,4 +1,6 @@
 import mysql from 'mysql2'
+import { createBookpcRentalService } from './harmony-bookpc.js'
+import { createPortalBookpcRouter } from './portal-bookpc.js'
 let sets = {
     host: process.env.MDBHOST,
     user: 'teyhd',
@@ -30,6 +32,11 @@ let usets = {
 console.dir(sets)
 const pool = mysql.createPool(sets).promise()
 const usr = mysql.createPool(usets).promise()
+export const bookpcRentals = createBookpcRentalService(pool)
+
+export const bookpcPortalRouter = () => createPortalBookpcRouter({
+    rentals: bookpcRentals, inventory: pool, accounts: usr,
+})
 
 export async function getActiv(hours) {
     const query = `

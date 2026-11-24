@@ -21,9 +21,12 @@ import axios from 'axios';
 import urlencode from 'urlencode';
 import 'dotenv/config'
 import { makeSsoClient } from "./vendor/ssoClient.js";
+import { bookpcPortalRouter } from './vendor/db.js'
+import { portalBookpcPath } from './vendor/portal-bookpc.js'
 import {getActiv, getDevicesStory,getDevicesInfo, setcmd, rtake,get_info,get_status,take,retlap,get_pc,get_pc_story} from './vendor/db.js'
 
 const app = express();
+app.use(portalBookpcPath, bookpcPortalRouter());
 const hbs = exphbs.create({
 defaultLayout: 'main',
 extname: 'hbs',
