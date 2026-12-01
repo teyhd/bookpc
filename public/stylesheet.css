@@ -21,3 +21,35 @@
   -webkit-font-feature-settings: 'liga';
   -webkit-font-smoothing: antialiased;
 }
+
+.bookpc-charge {
+  background: rgba(10, 18, 32, 0.58);
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.16);
+  --charge-color: #66caef;
+}
+
+.bookpc-charge-track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #27364a;
+}
+
+.bookpc-charge-fill {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--charge-color);
+}
+
+.bookpc-charge[data-battery-state="charging"] {
+  --charge-color: #6ee7b7;
+  box-shadow: inset 0 0 0 1px rgba(110, 231, 183, 0.22);
+}
+
+.bookpc-charge[data-battery-state="charging"] [data-battery-power] {
+  color: #a7f3d0;
+}
+
+.bookpc-charge[data-battery-state="low"] { --charge-color: #fbbf69; }
+.bookpc-charge[data-battery-state="last"] { --charge-color: #8394aa; }

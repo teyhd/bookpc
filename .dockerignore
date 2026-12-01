@@ -7,6 +7,7 @@
 **/.classpath
 **/.dockerignore
 **/.env
+**/.env.*
 **/.git
 **/.gitignore
 **/.project
@@ -30,5 +31,7 @@
 **/values.dev.yaml
 **/build
 **/dist
+public/temp/
+vendor/logs/
 LICENSE
 README.md

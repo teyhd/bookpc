@@ -1,10 +1,11 @@
 import mysql from 'mysql2'
-import { createBookpcRentalService } from './harmony-bookpc.js'
+import { createBookpcRentalService, firstSchoolRentalComputer } from './harmony-bookpc.js'
 import { createPortalBookpcRouter } from './portal-bookpc.js'
+import { createBookpcBattery } from './bookpc-battery.js'
 let sets = {
     host: process.env.MDBHOST,
-    user: 'teyhd',
-    password : '258000',
+    user: process.env.MDBUSER,
+    password: process.env.MDBPASSWORD,
     database: process.env.DBNAME,
     charset : 'utf8mb4_general_ci',
     waitForConnections: true,
@@ -17,8 +18,8 @@ let sets = {
 }
 let usets = {
     host: process.env.MDBHOST,
-    user: 'teyhd',
-    password : '258000',
+    user: process.env.MDBUSER,
+    password: process.env.MDBPASSWORD,
     database: process.env.DBUSER,
     charset : 'utf8mb4_general_ci',
     waitForConnections: true,
@@ -29,10 +30,17 @@ let usets = {
     enableKeepAlive: true,
     keepAliveInitialDelay: 0
 }
-console.dir(sets)
 const pool = mysql.createPool(sets).promise()
 const usr = mysql.createPool(usets).promise()
-export const bookpcRentals = createBookpcRentalService(pool)
+export const bookpcRentals = createBookpcRentalService(pool, { recordBatteryTimes: true })
+export const bookpcBattery = createBookpcBattery(pool)
+
+async function renterNames(ids) {
+    const userIds = [...new Set(ids.filter(Boolean))];
+    if (userIds.length === 0) return new Map();
+    const [users] = await usr.query('SELECT id, name FROM users WHERE id IN (?)', [userIds]);
+    return new Map(users.map(user => [Number(user.id), user.name]));
+}
 
 export const bookpcPortalRouter = () => createPortalBookpcRouter({
     rentals: bookpcRentals, inventory: pool, accounts: usr,
@@ -84,46 +92,33 @@ export async function get_users(userid){
     return rows[0];
 }*/
 export async function get_status() {
-    // получаем последние записи по каждому lapid
     const qer = `
-        SELECT s.*
-        FROM story s
-        JOIN (
-            SELECT lapid, MAX(timestart) AS max_timestart
-            FROM story
-            GROUP BY lapid
-        ) latest ON s.lapid = latest.lapid AND s.timestart = latest.max_timestart
-        ORDER BY latest.lapid;
+        SELECT s.*, computers.lapid AS computer_lapid
+        FROM (
+            SELECT lapid FROM story WHERE lapid >= ?
+            UNION SELECT lapid FROM hosts WHERE lapid >= ?
+        ) computers
+        LEFT JOIN (
+            SELECT story.*, ROW_NUMBER() OVER (
+                PARTITION BY lapid ORDER BY (timestop = 0) DESC, timestart DESC, id DESC
+            ) AS row_num FROM story WHERE lapid >= ?
+        ) s ON s.lapid = computers.lapid AND s.row_num = 1
+        ORDER BY computers.lapid;
     `;
-    const [storyRows] = await pool.query(qer);
+    const [rows] = await pool.execute(qer, [firstSchoolRentalComputer, firstSchoolRentalComputer, firstSchoolRentalComputer]);
+    const storyRows = rows.map(({ computer_lapid, row_num, ...row }) => ({ ...row, lapid: computer_lapid }));
 
-    if (!storyRows.length) return [];
-
-    // собираем id пользователей
-    const userIds = [...new Set(storyRows.map(r => r.userid))];
-    if (!userIds.length) return storyRows;
-
-    // тянем пользователей уже из базы sso
-    const [userRows] = await usr.query(
-        `SELECT id, name FROM users WHERE id IN (?);`,
-        [userIds]
-    );
-
-    const userMap = Object.fromEntries(userRows.map(u => [u.id, u.name]));
-
-    // объединяем
-    const result = storyRows.map(s => ({
+    const names = await renterNames(storyRows.map(row => row.userid));
+    return storyRows.map(s => ({
         ...s,
-        name: userMap[s.userid] || null
+        name: names.get(Number(s.userid)) ?? null
     }));
-
-    return result;
 }
 
 
 export async function get_pc(){
-    const qer = `SELECT lapid FROM story GROUP BY lapid ORDER BY lapid;`
-    const [rows, fields] = await pool.query(qer)
+    const qer = `SELECT lapid FROM story WHERE lapid >= ? UNION SELECT lapid FROM hosts WHERE lapid >= ? ORDER BY lapid;`
+    const [rows] = await pool.execute(qer, [firstSchoolRentalComputer, firstSchoolRentalComputer])
     return rows;
 }
 export async function setcmd(lapid,cmd){
@@ -173,40 +168,30 @@ function formatUnixTime(unixTime) {
     return formattedTime;
     }
 export async function get_pc_story(id){
-    const qer = `SELECT story.* , users.name FROM story,users WHERE users.id = story.userid AND lapid=${id} ORDER BY timestart;`
-    
-    const [rows, fields] = await pool.query(qer)
-    console.log(rows);
-    return rows;
+    if (id < firstSchoolRentalComputer) return [];
+    const [[rows], battery] = await Promise.all([
+        pool.execute('SELECT id, lapid, userid, timestart, timestop, kab, komm FROM story WHERE lapid = ? ORDER BY timestart, id', [id]),
+        bookpcBattery.summaries(id),
+    ]);
+    const names = await renterNames(rows.map(row => row.userid));
+    return rows.map(row => ({ ...row, name: names.get(Number(row.userid)) ?? null, battery: battery.get(Number(row.id)) }));
 }
 
-export async function take(userid,lapid,kab,timestart){
-    let pass = Math.floor(Math.random() * (9*(Math.pow(10,5)))) + (Math.pow(10,5))
-    const qer = `INSERT INTO story (userid,lapid,kab,timestart,komm,pass) VALUES (${userid},${lapid},${kab},${timestart},"Замечаний нет",${pass});`
-    const [rows, fields] = await pool.query(qer)
-    console.dir(rows);
-    return rows.insertId;
+export async function get_rental_overview(){
+    const { active, lowReturns, returnCoverage } = await bookpcBattery.rentalOverview();
+    const names = await renterNames([...active, ...lowReturns].map(row => row.userId));
+    const withName = ({ userId, ...row }) => ({ ...row, name: names.get(Number(userId)) ?? null });
+    return { active: active.map(withName), lowReturns: lowReturns.map(withName), returnCoverage };
 }
 
-export async function rtake(userid,lapid,kab,timestart){
-    let pass = 1701
-    const qer = `INSERT INTO story (userid,lapid,kab,timestart,komm,autor,pass) VALUES (${userid},${lapid},${kab},${timestart},"Замечаний нет",1,${pass});`
-    const [rows, fields] = await pool.query(qer)
-    console.dir(rows);
-    return rows.insertId;
+export async function take(userid,lapid,kab){
+    return (await bookpcRentals.legacyRent(Number(userid), lapid, kab)).rental_id;
 }
 
-export async function retlap(timestop,komm,lapid,userid){
-    const qer = `UPDATE story 
-    SET timestop=${timestop}, komm='${komm}' 
-    WHERE userid=${userid} AND lapid=${lapid}
-    ORDER BY timestart DESC
-    LIMIT 1;`    
-    console.log(qer);
-    const [rows, fields] = await pool.query(qer)
-    return rows;
+export async function rtake(userid,lapid,kab){
+    return (await bookpcRentals.legacyRent(Number(userid), lapid, kab, true)).rental_id;
 }
 
-
-
-console.log(await get_status());
+export async function retlap(_timestop,komm,lapid,userid){
+    return bookpcRentals.legacyReturn(Number(userid), lapid, komm);
+}

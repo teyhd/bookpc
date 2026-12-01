@@ -8,33 +8,43 @@
        else logout()
     })
 
-    $( "#close" ).click(function() {
+    const pin = $('#pass');
+    const pinError = $('#pin-error');
+    const submitPin = $('#btnlogin');
+
+    function showPinError(message = '', invalid = false) {
+      pinError.text(message).prop('hidden', !message);
+      pin.attr('aria-invalid', invalid ? 'true' : null);
+    }
+
+    pin.on('input', () => showPinError());
+    $('#formauth').on('submit', function(event) {
       event.preventDefault();
-      $( "#mpopup" ).hide();
-    })
-  
-    $( "#btnlogin" ).click(function() {
-      //M.toast({html: 'Пожалуйста, заполните содержание', classes: '#ef5350 red lighten-1 rounded'});
-      event.preventDefault();
-      if ($( "#pass" ).val()!=''){
-       // $( "#btnl" ).submit();
-        let tosend = $( "#pass" ).val();
-        let logins = $( "#logins" ).val();
-        $.get( "https://platoniks.ru/sso/auth", {pin: tosend} )
-        .done(function( data ) {
-          console.log( "Data Loaded: " + data );
-            if (data=='ok'){
-            M.toast({html: 'Авторизация - успешно!', classes: '#26a69a teal lighten-1 rounded'});
+      if (submitPin.prop('disabled')) return;
+
+      const value = pin.val();
+      if (!value) {
+        showPinError('Введите PIN.', true);
+        pin[0].focus();
+        return;
+      }
+
+      showPinError();
+      submitPin.prop('disabled', true);
+      $.get('https://platoniks.ru/sso/auth', { pin: value })
+        .done(function(data) {
+          if (data === 'ok') {
+            toggleModal('modal1', false);
+            M.toast({html: 'Авторизация прошла успешно', classes: '#26a69a teal lighten-1 rounded'});
             reload(true);
           } else {
-            M.toast({html: 'Неверный логин! Повторите попытку!', classes: '#ef5350 red lighten-1 rounded'});
-            $( "#pass" ).val('');
+            showPinError('Неверный PIN. Повторите попытку.', true);
+            pin.val('');
+            pin[0].focus();
           }
-        });
-        //console.log( "Handler for .click() called." );
-      } else {
-        M.toast({html: 'Пожалуйста, введите логин!', classes: '#ef5350 red lighten-1 rounded'});
-      }    
+        })
+        .fail(() => showPinError('Не удалось проверить PIN. Повторите попытку.'))
+        .always(() => submitPin.prop('disabled', false));
     });
 
     

@@ -1,6 +1,6 @@
+import { randomBytes } from 'node:crypto'
 import {mlog,say} from './vendor/logs.js'
 import { fileURLToPath } from 'url';
-let test = false
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export let appDir = __dirname;
@@ -21,12 +21,23 @@ import axios from 'axios';
 import urlencode from 'urlencode';
 import 'dotenv/config'
 import { makeSsoClient } from "./vendor/ssoClient.js";
+import {getActiv, getDevicesStory,getDevicesInfo, setcmd, get_info,get_status,get_pc,get_pc_story,bookpcRentals} from './vendor/db.js'
 import { bookpcPortalRouter } from './vendor/db.js'
+import { bookpcBattery, get_rental_overview } from './vendor/db.js'
+import { createBookpcBatteryRouters } from './vendor/bookpc-battery.js'
+import { BookpcError, createHarmonyBookpcRouter, harmonyBookpcPath } from './vendor/harmony-bookpc.js'
 import { portalBookpcPath } from './vendor/portal-bookpc.js'
-import {getActiv, getDevicesStory,getDevicesInfo, setcmd, rtake,get_info,get_status,take,retlap,get_pc,get_pc_story} from './vendor/db.js'
 
 const app = express();
+const batteryRouters = createBookpcBatteryRouters(bookpcBattery, { getRentalOverview: get_rental_overview });
+app.use('/api/battery/v1', batteryRouters.agent);
 app.use(portalBookpcPath, bookpcPortalRouter());
+app.use(harmonyBookpcPath, createHarmonyBookpcRouter({
+    service: bookpcRentals,
+    secret: process.env.HARMONY_WRITE_SECRET,
+    ownerId: process.env.HARMONY_OWNER_ID,
+    clientId: process.env.HARMONY_CLIENT_ID,
+}));
 const hbs = exphbs.create({
 defaultLayout: 'main',
 extname: 'hbs',
@@ -86,22 +97,15 @@ const TEMPFOLDER = path.join(appDir,'public/temp');
 
 app.engine('hbs', hbs.engine);
 app.set('view engine', 'hbs');
-app.set('views','views');
+app.set('views', path.join(appDir, 'views'));
 app.set('trust proxy', 1); // за Nginx/Traefik/Cloudflare
-app.use(session({name: 'wherepc',resave:true,saveUninitialized:false, secret: 'TEyhdsecurservice1345no', cookie: 
+app.use(session({name: 'wherepc',resave:true,saveUninitialized:false, secret: process.env.BOOKPC_SESSION_SECRET || randomBytes(32).toString('hex'), cookie:
   {secure: false, // ⚠️ обязательно false на HTTP!
   httpOnly: true}
 }))
 
-if (test){
-    app.use(express.static(path.join(appDir, 'public')));
-    app.set('views','views');
-} else {
-    app.use(express.static(path.join('//',appDir, 'public')));
-    app.set('views',path.join('//',appDir, 'views'));
-}
-
-console.log(path.join(appDir, 'public'));
+app.use(express.static(path.join(appDir, 'public')));
+app.use('/api/battery', batteryRouters.browser);
 app.use(express.json()); // для application/json
 app.use(cookieParser());
 //app.use(fileUpload());
@@ -146,7 +150,8 @@ app.use(async function (req, res, next) {
     //console.log('Cookie:', req.headers);
     //.log('Session:', req.session);
     let usr = req.session.user || null
-    mlog(page,usr ? usr.id : null ,usr ? usr.name : null,req.headers['nip'],getcurip(req.socket.remoteAddress),req.query)
+    const details = ['/take', '/rtake', '/retlap'].includes(page) ? undefined : req.query;
+    mlog(page,usr ? usr.id : null ,usr ? usr.name : null,req.headers['nip'],getcurip(req.socket.remoteAddress),details)
     next();
 })
 var cook = null
@@ -174,8 +179,8 @@ app.get('/',sso.ensureAuth,sso.requireRole(1),async (req,res)=>{
     }
 
     for (let i = 0; i < pc.length; i++) {
-        pc[i].startf = formatUnixTime(pc[i].timestart)
-        if (pc[i].kab == 0) {
+        pc[i].startf = pc[i].timestart ? formatUnixTime(pc[i].timestart) : '—'
+        if (pc[i].kab === 0) {
             pc[i].kab = "13 ложе"
         }
         if (pc[i].kab == 30) {
@@ -296,7 +301,17 @@ app.get('/sendcmd',async (req,res)=>{
 })
 
 app.get('/getstory',sso.requireRole(5),async (req,res)=>{
-    let laps = await get_pc_story(req.query.lapid)
+    const computer = queryInteger(req.query.lapid);
+    if (!Number.isInteger(computer) || computer < 1 || computer > 2147483647) {
+        return res.status(400).json({ error: 'invalid_computer' });
+    }
+    let laps;
+    try {
+        laps = await get_pc_story(computer);
+    } catch (error) {
+        console.error('BookPC history:', error.code ?? error.name);
+        return res.status(503).json({ error: 'history_unavailable' });
+    }
     for (let j = 0; j < laps.length; j++) {
         if (laps[j].kab == 0) {
             laps[j].kab = "13 ложе"
@@ -335,37 +350,52 @@ app.get('/auth',async (req,res)=>{
     }
 })  
 */
-app.get('/take',async (req,res)=>{
-    console.log(req.query);
-    let resid = await take(req.session.user.id, parseInt(req.query.lapid), parseInt(req.query.kab) ,getCurrentUnixTime())
-    console.log(resid);
-    say(`${req.session.user.name} взял ноутбук №${req.query.lapid} в каб №${req.query.kab}`)
-    res.send({st:"ok",id:resid})
-})  
-
-app.get('/rtake',async (req,res)=>{
-    console.log(req.query);
-    for (let i = 7; i < 16; i++) { 
-        setTimeout(thelp, 30 * i,req.session.user.id,req.session.user.name,i)
-    }
-    
-    res.send({st:"ok"})
-})  
-
-async function thelp(userid,name,lapid){
-    let resid = await rtake(userid, lapid, 2 ,getCurrentUnixTime())
-    console.log(resid);
-    say(`${name} взял ноутбук №${lapid} в каб №2`) 
+function legacyWrite(handler) {
+    return async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        if (req.get('X-Requested-With') !== 'XMLHttpRequest' || req.get('Sec-Fetch-Site') === 'cross-site') {
+            return res.status(403).json({ st: 'error', error: 'forbidden' });
+        }
+        try {
+            return res.json(await handler(req));
+        } catch (error) {
+            const code = error instanceof BookpcError ? error.code : 'bookpc_unavailable';
+            return res.json({ st: 'error', error: code });
+        }
+    };
 }
 
-app.get('/retlap',async (req,res)=>{
-    console.log(req.query);
-    let resid = await retlap(getCurrentUnixTime(),req.query.komm, parseInt(req.query.lapid), req.session.user.id)
-    console.log(resid);
-    console.log(req.session.user.id);
-    say(`${req.session.user.name} вернул ноутбук №${req.query.lapid}. \n Комментарий:${req.query.komm}`)
-    res.send({st:"ok",id:resid})
-})  
+const queryInteger = (value) => typeof value === 'string' && /^(0|[1-9][0-9]{0,9})$/.test(value) ? Number(value) : NaN;
+
+app.get('/take', sso.requireRole(1), legacyWrite(async (req) => {
+    const computer = queryInteger(req.query.lapid);
+    const room = queryInteger(req.query.kab);
+    const rental = await bookpcRentals.legacyRent(Number(req.session.user.id), computer, room);
+    say(`${req.session.user.name} взял ноутбук №${computer} в каб №${room}`);
+    return { st: 'ok', id: rental.rental_id };
+}));
+
+app.get('/rtake', sso.requireRole(1), legacyWrite(async (req) => {
+    let booked = 0;
+    for (let computer = 7; computer < 16; computer++) {
+        try {
+            await bookpcRentals.legacyRent(Number(req.session.user.id), computer, 2, true);
+            say(`${req.session.user.name} взял ноутбук №${computer} в каб №2`);
+            booked++;
+        } catch (error) {
+            if (!(error instanceof BookpcError) || !['computer_occupied', 'computer_not_registered'].includes(error.code)) throw error;
+        }
+    }
+    return { st: booked === 9 ? 'ok' : booked > 0 ? 'partial' : 'error', booked };
+}));
+
+app.get('/retlap', sso.requireRole(1), legacyWrite(async (req) => {
+    const computer = queryInteger(req.query.lapid);
+    const rentalId = queryInteger(req.query.rental_id);
+    const rental = await bookpcRentals.legacyReturn(Number(req.session.user.id), computer, req.query.komm, rentalId);
+    say(`${req.session.user.name} вернул ноутбук №${computer}.`);
+    return { st: 'ok', id: rental.rental_id };
+}));
 
 //app.get("/logout", sso.logout);
 // bookpc
@@ -396,10 +426,6 @@ async function start(){
         mlog('Порт:',81);
     })
 }
-function getCurrentUnixTime() {
-    return Math.floor(new Date().getTime() / 1000);
-  }
-
 function formatUnixTime(unixTime) {
 // Преобразование Unix time в миллисекунды
 var dateTime = new Date(unixTime * 1000);

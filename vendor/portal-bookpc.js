@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import express from 'express'
-import { BookpcError } from './harmony-bookpc.js'
+import { BookpcError, firstSchoolRentalComputer } from './harmony-bookpc.js'
 
 export const portalBookpcPath = '/internal/integrations/harmony/bookpc-portal'
 const firstRentableComputer = 15
@@ -66,14 +66,14 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
         s.komm AS comment, s.activeCount,
         CASE WHEN s.timestop = 0 AND s.userid = ? THEN s.pass END AS ownPin
       FROM (SELECT lapid, COUNT(*) AS instances FROM hosts
-        WHERE lapid > 0 AND lapid NOT BETWEEN ? AND ? GROUP BY lapid) h
+        WHERE lapid >= ? AND lapid NOT BETWEEN ? AND ? GROUP BY lapid) h
       LEFT JOIN (
         SELECT id, lapid, userid, kab, timestart, timestop, komm, pass,
           SUM(timestop = 0) OVER (PARTITION BY lapid) AS activeCount,
           ROW_NUMBER() OVER (PARTITION BY lapid ORDER BY (timestop = 0) DESC, timestart DESC, id DESC) AS position
         FROM story
       ) s ON s.lapid = h.lapid AND s.position = 1
-      ORDER BY h.lapid`, [userId, firstExcludedComputer, lastExcludedComputer])
+      ORDER BY h.lapid`, [userId, firstSchoolRentalComputer, firstExcludedComputer, lastExcludedComputer])
     const ids = [...new Set(rows.map(row => row.renterId).filter(Boolean))]
     const [names] = ids.length ? await accounts.query('SELECT id, name FROM users WHERE id IN (?)', [ids]) : [[]]
     const renters = new Map(names.map(person => [person.id, person.name]))

@@ -12,6 +12,7 @@
     <link href="/stylesheet.css" rel="stylesheet">
 
     <script src="/jquery.js"></script>
+    <script src="/tailwind_3.4.17.js"></script>
     <script>
       tailwind.config = {
         theme: {
@@ -34,7 +35,6 @@
         }
       };
     </script>
-    <script src="/css/forms.css"></script>
 
     <style>
       :root { color-scheme: dark; }
@@ -101,11 +101,19 @@
         };
 
         function openModal(el) {
-          el.classList.remove('hidden');
+          if (el instanceof HTMLDialogElement) {
+            el.showModal();
+          } else {
+            el.classList.remove('hidden');
+          }
           document.body.classList.add('overflow-hidden');
         }
 
         function closeModal(el) {
+          if (el instanceof HTMLDialogElement) {
+            el.close();
+            return;
+          }
           el.classList.add('hidden');
           document.body.classList.remove('overflow-hidden');
         }
@@ -127,6 +135,9 @@
           });
 
           document.querySelectorAll('.modal').forEach((modal) => {
+            if (modal instanceof HTMLDialogElement) {
+              modal.addEventListener('close', () => document.body.classList.remove('overflow-hidden'));
+            }
             modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(modal); });
             modal.querySelectorAll('.modal-close').forEach((btn) =>
               btn.addEventListener('click', (e) => { e.preventDefault(); closeModal(modal); })

@@ -7,9 +7,10 @@
           {{{ body }}}
         </div>
       </main>
-      {{> popup}}
+      {{#unless auth}}
+        {{> popup}}
+      {{/unless}}
     </div>
-    <script src="/lib.js"></script>
     <script src="/main.js"></script>
   </body>
 </html>

@@ -13,7 +13,7 @@ namespace Check
     class Db
     {
         private static string IPstr = "0";
-        public static string connectionString = "server=db.local;database=laptop;uid=teyhd;password=258000;";
+        public static string connectionString = Environment.GetEnvironmentVariable("BOOKPC_CHECK_DB_CONNECTION");
         public static MyProg.IniFile MyIni = new MyProg.IniFile(@"C:\Windows\secur\0\settings.ini");
         public static int GetId()
         {

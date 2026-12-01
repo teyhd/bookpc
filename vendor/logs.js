@@ -28,7 +28,7 @@ export function mlog (par) {
       }
       
     } 
-    fs.writeFileSync(path.join(appDir,'logs',`${curdate(datecreate.getDate())}.${curdate(datecreate.getMonth()+1)} log.txt`),
+    fs.outputFileSync(path.join(appDir,'logs',`${curdate(datecreate.getDate())}.${curdate(datecreate.getMonth()+1)} log.txt`),
     texta,
     {
       encoding: "utf8",
@@ -40,8 +40,8 @@ export function mlog (par) {
   }
 
 export function say(msg,all=true) {
-  var numb = ['79176334420']
-  var tgnum = [304622290,5662630619]
+  const tgnum = (process.env.BOOKPC_NOTIFY_RECIPIENTS ?? '').split(',').map(id => id.trim()).filter(Boolean)
+  if (!process.env.BOOKPC_NOTIFY_URL || tgnum.length === 0) return
   if (all===true){
     tgnum.forEach(element => {
       setTimeout(() => sendtg(element,msg), 1500);
@@ -53,7 +53,7 @@ export function say(msg,all=true) {
 }
 
 function sendtg(num,msg) {
-    request(`http://home.teyhd.ru:3334/?msg=${urlencode(msg)}&num=${urlencode(num)}`)
+    request(`${process.env.BOOKPC_NOTIFY_URL}?msg=${urlencode(msg)}&num=${urlencode(num)}`)
 }
 
 

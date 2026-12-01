@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import {mlog,say} from './vendor/logs.js'
 let test = false
 var appDir = path.dirname(import.meta.url);
@@ -81,7 +82,7 @@ if (test){
 console.log(path.join(appDir, 'public'));
 app.use(cookieParser());
 //app.use(fileUpload());
-app.use(session({resave:false,saveUninitialized:false, secret: 'keyboard cat', cookie: {  }}))
+app.use(session({resave:false,saveUninitialized:false, secret: process.env.BOOKPC_SESSION_SECRET || randomBytes(32).toString('hex'), cookie: {  }}))
 app.use(fileUpload({
     useTempFiles : true,
     tempFileDir : TEMPFOLDER,

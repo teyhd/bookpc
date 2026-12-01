@@ -2,6 +2,7 @@ import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 import express from 'express'
 
 export const harmonyBookpcPath = '/internal/integrations/harmony/bookpc'
+export const firstSchoolRentalComputer = 7
 const requestIdPattern = /^[A-Za-z0-9_.:-]{8,120}$/
 const clientIdPattern = /^[A-Za-z0-9_.:@/+~-]{1,120}$/
 const maxSignedInt = 2147483647
@@ -55,9 +56,9 @@ function rentalResponse(row) {
   }
 }
 
-export function createBookpcRentalService(pool, { now = Date.now } = {}) {
-  const seconds = () => {
-    const value = Math.floor(now() / 1000)
+export function createBookpcRentalService(pool, { now = Date.now, recordBatteryTimes = false } = {}) {
+  const seconds = (time) => {
+    const value = Math.floor(time / 1000)
     if (!positiveInteger(value)) throw new BookpcError('clock_unavailable', 503)
     return value
   }
@@ -96,14 +97,20 @@ export function createBookpcRentalService(pool, { now = Date.now } = {}) {
   }
 
   async function rent(connection, userId, { computer_id, room }, authorizedAtDevice = false) {
+    if (computer_id < firstSchoolRentalComputer) throw new BookpcError('computer_not_rentable')
     await lockComputer(connection, computer_id)
     if (await currentActive(connection, computer_id)) throw new BookpcError('computer_occupied')
-    const start = seconds()
+    const startMs = now()
+    const start = seconds(startMs)
     try {
       const [result] = await connection.execute(
         'INSERT INTO story (userid, lapid, kab, timestart, timestop, komm, autor, pass) VALUES (?, ?, ?, ?, 0, ?, ?, ?)',
         [userId, computer_id, room, start, defaultComment, authorizedAtDevice ? 1 : null, randomInt(100000, 1000000)],
       )
+      if (recordBatteryTimes) {
+        await connection.execute('INSERT INTO bookpc_battery_rental_times (rental_id, start_ms) VALUES (?, ?)',
+          [result.insertId, startMs])
+      }
       return rentalResponse({ id: result.insertId, lapid: computer_id, kab: room, timestart: start, timestop: 0 })
     } catch (error) {
       if (error.code === 'ER_DUP_ENTRY') throw new BookpcError('computer_occupied')
@@ -117,13 +124,18 @@ export function createBookpcRentalService(pool, { now = Date.now } = {}) {
     if (!active) throw new BookpcError('no_active_rental')
     if (!forced && Number(active.userid) !== userId) throw new BookpcError('rental_not_owned', 403)
     if (!legacy && Number(active.id) !== input.rental_id) throw new BookpcError('active_rental_changed')
-    const time = seconds()
+    const endMs = now()
+    const time = seconds(endMs)
     if (time < Number(active.timestart)) throw new BookpcError('rental_starts_in_future')
     const [result] = await connection.execute(
       'UPDATE story SET timestop = ?, komm = COALESCE(?, komm) WHERE id = ? AND lapid = ? AND userid = ? AND timestop = 0',
       [time, forced ? null : input.comment, active.id, input.computer_id, active.userid],
     )
     if (result.affectedRows !== 1) throw new BookpcError('active_rental_changed')
+    if (recordBatteryTimes) {
+      await connection.execute(`INSERT INTO bookpc_battery_rental_times (rental_id, end_ms) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE end_ms = VALUES(end_ms)`, [active.id, endMs])
+    }
     return rentalResponse({ ...active, timestop: time })
   }
 
