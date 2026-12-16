@@ -11,6 +11,51 @@ const portalAdminRole = 5
 
 const excludedComputer = id => id >= firstExcludedComputer && id <= lastExcludedComputer
 
+function validText(value, limit) {
+  return typeof value === 'string' && value.trim() !== '' && [...value.trim()].length <= limit &&
+    !/[\p{Cc}\p{Cs}]/u.test(value)
+}
+
+function parseAssignment(input) {
+  const { computer_id: id, version, assignment } = input ?? {}
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) throw new BookpcError('invalid_computer', 400)
+  if (version === null) {
+    if (assignment === null) throw new BookpcError('invalid_assignment_version', 400)
+    if (excludedComputer(id)) throw new BookpcError('computer_not_registered', 404)
+    if (id < firstRentableComputer) throw new BookpcError('computer_not_rentable')
+  } else if (!validText(version, 100)) {
+    throw new BookpcError('invalid_assignment_version', 400)
+  }
+  if (assignment === null) return { computer_id: id, version, assignment }
+  if (!assignment || typeof assignment !== 'object' || Array.isArray(assignment) ||
+      Object.keys(assignment).some(key => !['label', 'room', 'showInImportant'].includes(key))) {
+    throw new BookpcError('invalid_assignment', 400)
+  }
+  const { label, room, showInImportant } = assignment
+  if (!validText(label, 100)) throw new BookpcError('invalid_assignment_label', 400)
+  if (room !== undefined && !validText(room, 60)) throw new BookpcError('invalid_assignment_room', 400)
+  if ((showInImportant !== undefined && typeof showInImportant !== 'boolean') || (showInImportant && !room)) {
+    throw new BookpcError('invalid_assignment_visibility', 400)
+  }
+  return {
+    computer_id: id, version,
+    assignment: { label: label.trim(), ...(room && { room: room.trim() }), ...(showInImportant && { showInImportant }) },
+  }
+}
+
+async function readAssignments(inventory, admin) {
+  if (!admin) {
+    const [ids] = await inventory.execute('SELECT lapid AS id FROM bookpc_assignments ORDER BY lapid')
+    return ids.map(({ id }) => ({ id }))
+  }
+  const [rows] = await inventory.execute(
+    'SELECT lapid AS id, label, room, show_in_important, version FROM bookpc_assignments ORDER BY lapid',
+  )
+  return rows.map(({ id, label, room, show_in_important, version }) => ({
+    id, label, ...(room && { room }), ...(Number(show_in_important) && { showInImportant: true }), version,
+  }))
+}
+
 function loadPortalKey() {
   try {
     return readFileSync('/etc/platonportal/bookpc.key', 'utf8').trim()
@@ -94,13 +139,15 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
         } : null,
       }
     })
-    return { devices }
+    if (req.get('X-Portal-Assignments') !== '1') return { devices }
+    const assignments = await readAssignments(inventory, req.bookpcIsAdmin)
+    return { devices, assignments, canManageAssignments: req.bookpcIsAdmin }
   }))
 
   router.use(express.raw({ type: 'application/json', limit: '8kb', inflate: false }))
-  for (const operation of ['rent', 'return', 'force-return']) {
+  for (const operation of ['rent', 'return', 'force-return', 'assignment']) {
     router.post(`/${operation}`, route(req => {
-      if (operation === 'force-return' && !req.bookpcIsAdmin) {
+      if ((operation === 'force-return' || operation === 'assignment') && !req.bookpcIsAdmin) {
         throw new BookpcError('portal_admin_required', 403)
       }
       const requestId = req.get('X-Portal-Request-Id') ?? ''
@@ -113,6 +160,9 @@ export function createPortalBookpcRouter({ rentals, inventory, accounts, secret 
         input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(req.body))
       } catch {
         throw new BookpcError('invalid_json', 400)
+      }
+      if (operation === 'assignment') {
+        return rentals.setPortalAssignment(req.bookpcUserId, parseAssignment(input))
       }
       const computerId = input?.computer_id
       if (Number.isInteger(computerId) && excludedComputer(computerId)) {

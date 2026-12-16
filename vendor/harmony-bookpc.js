@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import express from 'express'
 
 export const harmonyBookpcPath = '/internal/integrations/harmony/bookpc'
@@ -96,9 +96,10 @@ export function createBookpcRentalService(pool, { now = Date.now, recordBatteryT
     return rows[0]
   }
 
-  async function rent(connection, userId, { computer_id, room }, authorizedAtDevice = false) {
+  async function rent(connection, userId, { computer_id, room }, { authorizedAtDevice, viaPortal } = {}) {
     if (computer_id < firstSchoolRentalComputer) throw new BookpcError('computer_not_rentable')
     await lockComputer(connection, computer_id)
+    if (viaPortal && await lockAssignment(connection, computer_id)) throw new BookpcError('computer_assigned')
     if (await currentActive(connection, computer_id)) throw new BookpcError('computer_occupied')
     const startMs = now()
     const start = seconds(startMs)
@@ -116,6 +117,34 @@ export function createBookpcRentalService(pool, { now = Date.now, recordBatteryT
       if (error.code === 'ER_DUP_ENTRY') throw new BookpcError('computer_occupied')
       throw error
     }
+  }
+
+  async function lockAssignment(connection, id) {
+    const [[row]] = await connection.execute('SELECT version FROM bookpc_assignments WHERE lapid = ? FOR UPDATE', [id])
+    return row?.version ?? null
+  }
+
+  function setPortalAssignment(userId, { computer_id: id, version, assignment }) {
+    return transaction(async connection => {
+      // Creation and portal rentals serialize on hosts first. Older assignments can outlive that row.
+      if (version === null) await lockComputer(connection, id)
+      if (await lockAssignment(connection, id) !== version) throw new BookpcError('assignment_changed')
+      if (assignment === null) {
+        await connection.execute('DELETE FROM bookpc_assignments WHERE lapid = ?', [id])
+        return { ok: true, assignment: null }
+      }
+
+      const next = randomUUID()
+      const values = [assignment.label, assignment.room ?? null, assignment.showInImportant ? 1 : 0, next, userId, id]
+      if (version === null) {
+        await connection.execute(`INSERT INTO bookpc_assignments
+          (label, room, show_in_important, version, updated_by, lapid) VALUES (?, ?, ?, ?, ?, ?)`, values)
+      } else {
+        await connection.execute(`UPDATE bookpc_assignments SET label = ?, room = ?, show_in_important = ?,
+          version = ?, updated_by = ? WHERE lapid = ?`, values)
+      }
+      return { ok: true, assignment: { id, ...assignment, version: next } }
+    })
   }
 
   async function finishRental(connection, userId, input, { legacy = false, forced = false } = {}) {
@@ -158,7 +187,7 @@ export function createBookpcRentalService(pool, { now = Date.now, recordBatteryT
       if (entry.receipt) return { receipt: JSON.parse(entry.receipt), replayed: true }
 
       const rental = operation === 'rent'
-        ? await rent(connection, userId, values)
+        ? await rent(connection, userId, values, { viaPortal: actor === 'mainportal' })
         : await finishRental(connection, userId, values, { forced })
       const receipt = { request_id: requestId, operation, ...rental, ...(forced && { forced: true }) }
       await connection.execute(
@@ -171,13 +200,14 @@ export function createBookpcRentalService(pool, { now = Date.now, recordBatteryT
 
   return {
     execute: (operation, identity, input) => execute(operation, identity, input),
+    setPortalAssignment,
     forceReturn(identity, input) {
       return execute('return', { ...identity, actor: 'mainportal-admin' }, input, true)
     },
     legacyRent(userId, computerId, room, authorizedAtDevice = false) {
       if (!positiveInteger(userId)) throw new BookpcError('authentication_required', 401)
       const values = validateRentalInput({ computer_id: computerId, room }, 'rent')
-      return transaction((connection) => rent(connection, userId, values, authorizedAtDevice))
+      return transaction((connection) => rent(connection, userId, values, { authorizedAtDevice }))
     },
     legacyReturn(userId, computerId, comment, rentalId) {
       if (!positiveInteger(userId)) throw new BookpcError('authentication_required', 401)

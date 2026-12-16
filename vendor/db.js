@@ -31,6 +31,7 @@ let usets = {
     keepAliveInitialDelay: 0
 }
 const pool = mysql.createPool(sets).promise()
+export { pool as bookpcPool }
 const usr = mysql.createPool(usets).promise()
 export const bookpcRentals = createBookpcRentalService(pool, { recordBatteryTimes: true })
 export const bookpcBattery = createBookpcBattery(pool)
